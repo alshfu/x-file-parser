@@ -65,28 +65,33 @@ export async function listVolumes(seriesName) {
   for (const name of names) {
     if (name.startsWith('.')) continue;
     let pages = 0;
+    let audio = 0;
     try {
       const files = await env.fs.readdir(env.fs.join(dir, name));
       pages = files.filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).length;
+      audio = files.filter((f) => /\.mp3$/i.test(f)).length;
     } catch {}
-    vols.push({ name, volume: volumeNum(name), pages });
+    vols.push({ name, volume: volumeNum(name), pages, audio });
   }
   vols.sort((a, b) => a.volume - b.volume);
   return vols;
 }
 
+// Возвращает { pages, audio } — картинки страниц и mp3-озвучку (если есть).
 export async function listPages(seriesName, volName) {
   if (!NATIVE) {
     const d = await fetchJSON(`/api/series/${encodeURIComponent(seriesName)}/${encodeURIComponent(volName)}`);
-    return d.pages;
+    return { pages: d.pages, audio: d.audio || [] };
   }
   const env = makeNativeEnv();
   const dir = env.fs.join(ROOT, seriesName, volName);
   let files = [];
   try { files = await env.fs.readdir(dir); } catch {}
-  return files
-    .filter((f) => /\.(jpe?g|png|webp)$/i.test(f))
-    .sort((a, b) => pageNum(a) - pageNum(b));
+  const bySort = (a, b) => pageNum(a) - pageNum(b);
+  return {
+    pages: files.filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).sort(bySort),
+    audio: files.filter((f) => /\.mp3$/i.test(f)).sort(bySort),
+  };
 }
 
 export async function imageUrl(seriesName, volName, fileName) {
@@ -95,6 +100,23 @@ export async function imageUrl(seriesName, volName, fileName) {
   }
   const rel = `${ROOT}/${seriesName}/${volName}/${fileName}`;
   return await nativeFileUrl(rel);
+}
+
+// mp3 лежат рядом со страницами — URL строится так же, как для картинок.
+export const audioUrl = imageUrl;
+
+// Постановка озвучки в очередь. Генерация (Ollama + Edge TTS) живёт на стороне
+// reader-server.js; на iOS пока только проигрывание уже готовых mp3.
+export async function voiceAdd(seriesName, volName) {
+  if (NATIVE) throw new Error('озвучка генерируется в web-версии на компьютере');
+  const r = await fetch('/api/voice', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ series: seriesName, volume: volName }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data.job;
 }
 
 // ───────── parse queue ─────────

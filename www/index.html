@@ -87,6 +87,9 @@
   .toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
   .toast small{display:block;color:#999;font-size:11px;font-weight:400;margin-top:4px;letter-spacing:.3px}
 
+  .voice-btn{background:rgba(156,207,255,.08);border:1px solid rgba(156,207,255,.25);color:#9cf;padding:5px 11px;border-radius:999px;font-size:11px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s;white-space:nowrap}
+  .voice-btn:hover{background:rgba(156,207,255,.18);border-color:rgba(156,207,255,.45)}
+
   /* Add-series card */
   .add-card{display:flex;align-items:center;justify-content:center;gap:10px;padding:16px 18px;background:linear-gradient(180deg,#171a20,#13161b);border:1px dashed #2e333c;border-radius:12px;cursor:pointer;color:#9cf;font-weight:500;transition:background .15s,border-color .15s,transform .15s;margin-bottom:10px}
   .add-card:hover{background:linear-gradient(180deg,#1e2229,#181b21);border-color:#4a525c;transform:translateY(-1px)}
@@ -149,6 +152,7 @@ const app = document.getElementById('app');
 const state = {
   view:'series', series:null, volume:null,
   pages:[], urls:[], aspects:[], spreads:[],
+  audioByPage:{}, hasAudio:false,
   volumesCache:null,
   spreadIdx:0,
   busy:false,
@@ -177,6 +181,55 @@ function recordRead(series, volume, page){
   saveRS(s);
 }
 function seriesRead(series){ const s = loadRS(); return s[series] || null; }
+
+// ───── озвучка: проигрывание page N.mp3 текущего разворота ─────
+const VOICE_KEY = 'reader.voice.v1';
+function loadVoiceMode(){ const v = localStorage.getItem(VOICE_KEY); return v === 'on' || v === 'auto' ? v : 'off'; }
+function saveVoiceMode(v){ try { localStorage.setItem(VOICE_KEY, v); } catch {} }
+let voiceMode = loadVoiceMode();
+let audioToken = 0;
+const player = new Audio();
+
+function stopAudio(){ audioToken++; try { player.pause(); } catch {} }
+
+function playUrl(url, token){
+  return new Promise((resolve) => {
+    if (audioToken !== token) return resolve(false);
+    player.src = url;
+    player.onended = () => resolve(audioToken === token);
+    player.onerror = () => resolve(false);
+    player.play().catch(() => resolve(false));
+  });
+}
+
+async function playSpread(){
+  stopAudio();
+  if (voiceMode === 'off' || state.view !== 'reader') return;
+  const sp = state.spreads[state.spreadIdx];
+  if (!sp) return;
+  const token = audioToken;
+  for (const i of sp.pages){
+    const url = state.audioByPage[i];
+    if (!url) continue;
+    const ok = await playUrl(url, token);
+    if (!ok) return;
+  }
+  if (voiceMode === 'auto' && audioToken === token && state.spreadIdx + 1 < state.spreads.length){
+    goNext();
+  }
+}
+
+function voiceLabel(){
+  return voiceMode === 'off' ? '🔇 Озвучка' : voiceMode === 'on' ? '🔊 Вкл' : '🔊 Авто';
+}
+function cycleVoiceMode(){
+  voiceMode = voiceMode === 'off' ? 'on' : voiceMode === 'on' ? 'auto' : 'off';
+  saveVoiceMode(voiceMode);
+  const b = document.getElementById('b-voice');
+  if (b) b.textContent = voiceLabel();
+  if (voiceMode === 'off') stopAudio();
+  else playSpread();
+}
 function volumeRead(series, volume){ const r = seriesRead(series); return r && r.volumes ? r.volumes[volume] : null; }
 function mostRecentSeries(allSeries){
   const s = loadRS();
@@ -386,6 +439,13 @@ async function viewVolumes(){
     const pct = vr && v.pages ? Math.min(100, Math.round(vr.page / v.pages * 100)) : 0;
     const done = pct >= 98;
     const chipHtml = vr ? `<span class="chip ${done ? 'done' : ''}">${done ? '✓ прочитан' : pct + '%'}</span>` : '';
+    const voiced = v.pages > 0 && v.audio >= v.pages;
+    // генерация озвучки живёт на стороне reader-server — на iOS только проигрывание
+    const voiceHtml = voiced
+      ? `<span class="chip done">🔊 озвучен</span>`
+      : platform.NATIVE
+        ? (v.audio ? `<span class="chip">🔊 ${v.audio}/${v.pages}</span>` : '')
+        : `<button class="voice-btn" data-voice>🔊 Озвучить${v.audio ? ` (${v.audio}/${v.pages})` : ''}</button>`;
     const subRow = vr ? `<div class="progress-text ${done ? 'done' : ''}"><span class="dot"></span>стр. ${vr.page} / ${v.pages} · ${escapeHtml(relTime(vr.ts))}</div>` : '';
     c.innerHTML = `
       <div class="col">
@@ -393,9 +453,19 @@ async function viewVolumes(){
         <span class="meta">${v.pages} стр.</span>
         ${subRow}
       </div>
-      <div class="right">${chipHtml}</div>
+      <div class="right">${chipHtml}${voiceHtml}</div>
       ${vr ? `<div class="pbar ${done ? 'done' : ''}"><i style="width:${pct}%"></i></div>` : ''}`;
     c.onclick = () => { state.volume = v.name; state.spreadIdx = 0; state._pendingPage = null; state.view = 'reader'; go(`/?s=${encodeURIComponent(state.series)}&v=${encodeURIComponent(v.name)}`); };
+    const vb = c.querySelector('[data-voice]');
+    if (vb) vb.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        await platform.voiceAdd(state.series, v.name);
+        toast('Озвучка в очереди', `${state.series} · ${v.name}`, 1800);
+      } catch (err){
+        toast('Не добавлено', err.message, 2200);
+      }
+    };
     list.appendChild(c);
   }
   panel.appendChild(list);
@@ -416,10 +486,19 @@ function spreadEl(spread){
 
 async function viewReader(){
   app.innerHTML = '<div class="loading"><div>загружаем</div><div class="progress" id="prog"></div></div>';
-  state.pages = await platform.listPages(state.series, state.volume);
+  const vol = await platform.listPages(state.series, state.volume);
+  state.pages = vol.pages;
   if (!state.pages.length){ app.innerHTML = '<div class="loading">пусто</div>'; return; }
   ensureVolumesCache();
   await fillUrls();
+
+  const audioSet = new Set(vol.audio || []);
+  state.audioByPage = {};
+  state.hasAudio = audioSet.size > 0;
+  await Promise.all(state.pages.map(async (p, i) => {
+    const mp3 = p.replace(/\.[^.]+$/, '') + '.mp3';
+    if (audioSet.has(mp3)) state.audioByPage[i] = await platform.audioUrl(state.series, state.volume, mp3);
+  }));
 
   const prog = document.getElementById('prog');
   state.aspects = await probeAll(state.urls, (d, t) => { if (prog) prog.textContent = `${d}/${t}`; });
@@ -443,6 +522,7 @@ async function viewReader(){
       <div class="top-bar">
         <button id="b-back">← Назад</button>
         <div class="title">${escapeHtml(state.series)} · ${escapeHtml(state.volume)}</div>
+        ${state.hasAudio ? `<button id="b-voice">${voiceLabel()}</button>` : ''}
         <button id="b-jump">Перейти</button>
       </div>
       <div class="stage" id="stage"></div>
@@ -452,9 +532,13 @@ async function viewReader(){
     </div>`;
 
   document.getElementById('b-back').onclick = () => {
+    stopAudio();
     state.view = 'volumes'; state.volume = null; state.pages = []; state.spreads = []; state.aspects = [];
+    state.audioByPage = {}; state.hasAudio = false;
     go(`/?s=${encodeURIComponent(state.series)}`);
   };
+  const voiceBtn = document.getElementById('b-voice');
+  if (voiceBtn) voiceBtn.onclick = cycleVoiceMode;
   document.getElementById('b-jump').onclick = () => {
     const n = prompt(`Страница 1–${state.pages.length}:`, currentPage1());
     if (!n) return;
@@ -469,6 +553,7 @@ async function viewReader(){
   syncUrl();
   preloadNeighbors();
   attachInput();
+  playSpread();
 }
 
 function renderInitial(){
@@ -551,6 +636,7 @@ async function jumpToSpread(newIdx, direction){
   updateHud();
   syncUrl();
   preloadNeighbors();
+  playSpread();
 }
 
 async function goNext(){
@@ -749,7 +835,7 @@ function openParseModal(){
   parseModalEl.innerHTML = `
     <div class="modal" role="dialog" aria-modal="true">
       <div class="modal-head">
-        <h2>Очередь закачек</h2>
+        <h2>Очередь задач</h2>
         <button class="modal-close" id="m-x" aria-label="Закрыть">×</button>
       </div>
       <div class="modal-body">
@@ -803,6 +889,7 @@ async function cancelQueuedJob(id){
 
 function render(){
   document.body.classList.toggle('reader-active', state.view === 'reader');
+  if (state.view !== 'reader') stopAudio();
   if (state.view === 'reader') viewReader();
   else if (state.view === 'volumes') viewVolumes();
   else viewSeries();

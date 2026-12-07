@@ -8,6 +8,7 @@
     "start": "node index.js",
     "parse": "node index.js",
     "serve": "node reader-server.js",
+    "voice": "node --env-file-if-exists=.env voice.js",
     "bootstrap": "node bootstrap-manifest.mjs",
     "ios:sync": "cap sync ios",
     "ios:open": "cap open ios"
@@ -35,6 +36,7 @@
   "homepage": "https://github.com/alshfu/x-file-parser#readme",
   "private": true,
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.104.1",
     "@capacitor/cli": "^8.4.0",
     "@capacitor/core": "^8.4.0",
     "@capacitor/filesystem": "^8.1.2",

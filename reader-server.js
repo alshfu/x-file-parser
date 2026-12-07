@@ -19,6 +19,8 @@ const MIME = {
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
   '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
 const WWW = path.resolve('./www');
@@ -78,7 +80,8 @@ async function listVolumes(seriesName) {
     if (!s.isDirectory()) continue;
     const files = await fs.readdir(path.join(dir, s.name)).catch(() => []);
     const pages = files.filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).length;
-    vols.push({ name: s.name, volume: volumeNum(s.name), pages });
+    const audio = files.filter((f) => /\.mp3$/i.test(f)).length;
+    vols.push({ name: s.name, volume: volumeNum(s.name), pages, audio });
   }
   vols.sort((a, b) => a.volume - b.volume);
   return vols;
@@ -87,9 +90,13 @@ async function listVolumes(seriesName) {
 async function listPages(seriesName, volName) {
   const dir = path.join(ROOT, seriesName, volName);
   const files = await fs.readdir(dir);
-  return files
+  const pages = files
     .filter((f) => /\.(jpe?g|png|webp)$/i.test(f))
     .sort((a, b) => pageNum(a) - pageNum(b));
+  const audio = files
+    .filter((f) => /\.mp3$/i.test(f))
+    .sort((a, b) => pageNum(a) - pageNum(b));
+  return { pages, audio };
 }
 
 function safeJoin(parts) {
@@ -127,6 +134,7 @@ function jobView(j) {
   if (!j) return null;
   return {
     id: j.id,
+    kind: j.kind,
     url: j.url,
     status: j.status,
     queuedAt: j.queuedAt,
@@ -150,11 +158,15 @@ function pushLog(job, text) {
   emit({ type: 'log', jobId: job.id, text });
 }
 
-function createJob(targetUrl) {
+// kind: 'parse' (url — ссылка на главу/серию) | 'voice' (args — [серия, том]).
+// В поле url для voice кладётся человекочитаемая подпись — её показывает UI очереди.
+function createJob(kind, label, args) {
   const id = nextJobId++;
   const job = {
     id,
-    url: targetUrl,
+    kind,
+    url: label,
+    args,
     status: 'queued',
     queuedAt: Date.now(),
     startedAt: null,
@@ -183,7 +195,8 @@ function startJob(id) {
   activeJobId = id;
   job.status = 'running';
   job.startedAt = Date.now();
-  const child = spawn(process.execPath, ['index.js', job.url], {
+  const argv = job.kind === 'voice' ? ['voice.js', ...job.args] : ['index.js', job.url];
+  const child = spawn(process.execPath, argv, {
     cwd: path.resolve('.'),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -261,9 +274,9 @@ const server = http.createServer(async (req, res) => {
     if (apiMatch) {
       const [, series, vol] = apiMatch;
       if (vol) {
-        const pages = await listPages(series, vol);
+        const data = await listPages(series, vol);
         res.writeHead(200, { 'Content-Type': MIME['.json'] });
-        res.end(JSON.stringify({ pages }));
+        res.end(JSON.stringify(data));
       } else {
         const volumes = await listVolumes(series);
         res.writeHead(200, { 'Content-Type': MIME['.json'] });
@@ -281,7 +294,34 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ error: 'нужен валидный http(s) URL' }));
         return;
       }
-      const job = createJob(targetUrl);
+      const job = createJob('parse', targetUrl);
+      res.writeHead(200, { 'Content-Type': MIME['.json'] });
+      res.end(JSON.stringify({ ok: true, job: jobView(job) }));
+      return;
+    }
+
+    if (p === '/api/voice' && req.method === 'POST') {
+      const raw = await readBody(req);
+      let series = '', volume = '';
+      try {
+        const b = JSON.parse(raw || '{}');
+        series = (b.series || '').trim();
+        volume = (b.volume || '').trim();
+      } catch {}
+      if (!series) {
+        res.writeHead(400, { 'Content-Type': MIME['.json'] });
+        res.end(JSON.stringify({ error: 'нужно поле series (volume — опционально)' }));
+        return;
+      }
+      try {
+        await fs.access(safeJoin(volume ? [series, volume] : [series]));
+      } catch {
+        res.writeHead(404, { 'Content-Type': MIME['.json'] });
+        res.end(JSON.stringify({ error: 'нет такой серии/тома' }));
+        return;
+      }
+      const label = `озвучка: ${series}${volume ? ' / ' + volume : ''}`;
+      const job = createJob('voice', label, volume ? [series, volume] : [series]);
       res.writeHead(200, { 'Content-Type': MIME['.json'] });
       res.end(JSON.stringify({ ok: true, job: jobView(job) }));
       return;

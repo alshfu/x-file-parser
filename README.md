@@ -38,6 +38,11 @@
 - **iOS-сборка.** Через Capacitor: парсер крутится прямо на устройстве,
   файлы в `Documents/comix/` видны в Files.app, никакого бэкенда не
   нужно — летите в самолёте и читаете.
+- **Озвучка.** Qwen2.5-VL (локальная Ollama) выписывает реплики со
+  страниц, Edge TTS (нейроголоса Microsoft, бесплатно и без ключей)
+  озвучивает их в `page N.mp3` рядом с картинками. Генерация — один раз,
+  слушать можно офлайн. В читалке режимы «вкл» (играет страницу) и
+  «авто» (доиграл — перелистнул).
 
 ## Запуск
 
@@ -62,6 +67,31 @@ PORT=4000 npm run serve  # порт можно переопределить
 
 В читалке тот же парсер: карточка «+ Добавить серию по URL» открывает
 менеджер очереди — `Сейчас качается / Очередь / История` с живым логом.
+
+### Озвучка томов
+
+Нужна [Ollama](https://ollama.com) с vision-моделью (один раз):
+
+```bash
+brew install ollama
+brew services start ollama
+ollama pull qwen2.5vl:7b      # ~6 ГБ, нужно ≥16 ГБ RAM
+```
+
+Дальше — кнопка «🔊 Озвучить» на карточке тома в читалке (задача встаёт
+в общую очередь рядом с закачками), либо CLI:
+
+```bash
+npm run voice -- "<серия>"            # все тома
+npm run voice -- "<серия>" "том 3"    # один том
+VOICE=ru-RU-SvetlanaNeural npm run voice -- "<серия>"  # женский голос
+```
+
+Для каждой страницы создаются `page N.txt` (распознанные реплики — можно
+поправить руками) и `page N.mp3`. Повторный запуск докачивает только
+недостающее; чтобы переозвучить страницу после правки текста — удалите
+её mp3. Сеть нужна только в момент генерации (Edge TTS), прослушивание
+полностью офлайн. Переменные: `OLLAMA_URL`, `OLLAMA_MODEL`, `VOICE`.
 
 ### iOS-сборка
 
@@ -196,10 +226,11 @@ iOS) держит `jobs Map · queue[] · activeJobId · history[20]`. Любо�
 | `GET /`                               | `www/index.html`                               |
 | `GET /<file>.mjs`                     | статические модули из `www/`                   |
 | `GET /api/series`                     | `[{name, volumes, pages}]`                     |
-| `GET /api/series/<name>`              | `{volumes: [{name, volume, pages}]}`           |
-| `GET /api/series/<name>/<volume>`     | `{pages: [filename]}`                          |
-| `GET /files/<series>/<volume>/<file>` | байты картинки (safe-join, кэш 24ч)            |
+| `GET /api/series/<name>`              | `{volumes: [{name, volume, pages, audio}]}`    |
+| `GET /api/series/<name>/<volume>`     | `{pages: [filename], audio: [filename]}`       |
+| `GET /files/<series>/<volume>/<file>` | байты картинки/mp3 (safe-join, кэш 24ч)        |
 | `POST /api/parse` `{url}`             | добавляет в очередь, возвращает `{job}`        |
+| `POST /api/voice` `{series, volume?}` | озвучка тома (или всей серии) в ту же очередь  |
 | `GET /api/parse/status`               | `{active, queue, history}`                     |
 | `GET /api/parse/events`               | SSE: `snapshot → queued · started · log · done · cancelled` (heartbeat 15s) |
 | `POST /api/parse/stop`                | SIGTERM активному (если есть)                  |
